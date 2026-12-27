@@ -101,5 +101,5 @@ jobs:
               --transfers 2 \
               --retries 3 \
               --delete-empty-src-dirs \
-              --stats 30s || true
+              --quiet >/dev/null 2>&1 || true
           fi

@@ -16,15 +16,19 @@ echo "[$(date '+%F %T %Z')] Starting DouyinLiveRecorder (event=${EVENT_NAME}, ma
 
 remux_completed_ts() {
   local min_age_args=("$@")
+  local count=0
   while IFS= read -r -d '' ts_file; do
     mp4_file="${ts_file%.ts}.mp4"
-    echo "[$(date '+%F %T %Z')] Remuxing to mp4: $(basename "$ts_file")"
-    if ffmpeg -nostdin -hide_banner -loglevel error -y -i "$ts_file" -c copy -movflags +faststart "$mp4_file"; then
+    if ffmpeg -nostdin -hide_banner -loglevel error -y -i "$ts_file" -c copy -movflags +faststart "$mp4_file" >/dev/null 2>&1; then
       rm -f "$ts_file"
+      count=$((count + 1))
     else
       rm -f "$mp4_file"
     fi
   done < <(find "$DOWNLOAD_DIR" -type f -name '*.ts' "${min_age_args[@]}" -print0 2>/dev/null)
+  if [ "$count" -gt 0 ]; then
+    echo "[$(date '+%F %T %Z')] Remuxed ${count} segment(s) to mp4."
+  fi
 }
 
 # Start periodic uploader in background: only moves files untouched for >= 2 minutes
@@ -33,22 +37,23 @@ remux_completed_ts() {
     sleep 180
     if [ -d "$DOWNLOAD_DIR" ] && [ -n "$(find "$DOWNLOAD_DIR" -type f -mmin +2 2>/dev/null | head -n 1)" ]; then
       remux_completed_ts -mmin +2
-      echo "[$(date '+%F %T %Z')] Syncing completed segments to Google Drive..."
+      echo "[$(date '+%F %T %Z')] Syncing completed segments to cloud..."
       rclone move "$DOWNLOAD_DIR" "$REMOTE" \
         --min-age 2m \
         --transfers 2 \
         --retries 3 \
         --delete-empty-src-dirs \
-        --stats 30s || true
+        --quiet >/dev/null 2>&1 || true
+      echo "[$(date '+%F %T %Z')] Sync cycle finished."
     fi
   done
 ) &
 SYNC_PID=$!
 
-# Start DouyinLiveRecorder
+# Start DouyinLiveRecorder silently to avoid exposing streamer names in public logs
 (
   cd recorder
-  exec python -u main.py
+  exec python -u main.py >/dev/null 2>&1
 ) &
 REC_PID=$!
 
@@ -76,12 +81,12 @@ cleanup() {
   # Remux any remaining .ts segments to directly playable .mp4 before uploading
   remux_completed_ts
 
-  echo "[$(date '+%F %T %Z')] Uploading all remaining recordings to Google Drive..."
+  echo "[$(date '+%F %T %Z')] Uploading remaining recordings to cloud..."
   rclone move "$DOWNLOAD_DIR" "$REMOTE" \
     --transfers 2 \
     --retries 3 \
     --delete-empty-src-dirs \
-    --stats 30s || true
+    --quiet >/dev/null 2>&1 || true
   echo "[$(date '+%F %T %Z')] Done."
 }
 
