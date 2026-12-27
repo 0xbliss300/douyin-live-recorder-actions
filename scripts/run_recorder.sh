@@ -14,11 +14,25 @@ END_TS=$((START_TS + MAX_SECONDS))
 
 echo "[$(date '+%F %T %Z')] Starting DouyinLiveRecorder (event=${EVENT_NAME}, max=${DURATION_MINUTES}m)..."
 
+remux_completed_ts() {
+  local min_age_args=("$@")
+  while IFS= read -r -d '' ts_file; do
+    mp4_file="${ts_file%.ts}.mp4"
+    echo "[$(date '+%F %T %Z')] Remuxing to mp4: $(basename "$ts_file")"
+    if ffmpeg -nostdin -hide_banner -loglevel error -y -i "$ts_file" -c copy -movflags +faststart "$mp4_file"; then
+      rm -f "$ts_file"
+    else
+      rm -f "$mp4_file"
+    fi
+  done < <(find "$DOWNLOAD_DIR" -type f -name '*.ts' "${min_age_args[@]}" -print0 2>/dev/null)
+}
+
 # Start periodic uploader in background: only moves files untouched for >= 2 minutes
 (
   while true; do
     sleep 180
     if [ -d "$DOWNLOAD_DIR" ] && [ -n "$(find "$DOWNLOAD_DIR" -type f -mmin +2 2>/dev/null | head -n 1)" ]; then
+      remux_completed_ts -mmin +2
       echo "[$(date '+%F %T %Z')] Syncing completed segments to Google Drive..."
       rclone move "$DOWNLOAD_DIR" "$REMOTE" \
         --min-age 2m \
@@ -58,6 +72,9 @@ cleanup() {
 
   # Wait briefly for any final ts->mp4 remuxing
   sleep 5
+
+  # Remux any remaining .ts segments to directly playable .mp4 before uploading
+  remux_completed_ts
 
   echo "[$(date '+%F %T %Z')] Uploading all remaining recordings to Google Drive..."
   rclone move "$DOWNLOAD_DIR" "$REMOTE" \
