@@ -1,0 +1,105 @@
+name: Douyin Live Recorder (00:30-06:00 CST)
+
+on:
+  schedule:
+    # UTC 16:30 = 北京时间 00:30（每天自动触发）
+    - cron: '30 16 * * *'
+  workflow_dispatch:
+    inputs:
+      duration_minutes:
+        description: '本次最长运行分钟数（测试可填 5 或 10，正式默认 325）'
+        required: false
+        default: '325'
+        type: string
+      segment_seconds:
+        description: '视频分段时长（秒，默认 1800 即 30 分钟，测试可填 120）'
+        required: false
+        default: '1800'
+        type: string
+
+concurrency:
+  group: douyin-live-recorder
+  cancel-in-progress: false
+
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    timeout-minutes: 358
+
+    env:
+      TZ: Asia/Shanghai
+      GDRIVE_REMOTE_NAME: gdrive
+      GDRIVE_FOLDER: ${{ secrets.GDRIVE_FOLDER || 'DouyinLiveRecordings' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install FFmpeg and rclone
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg curl unzip
+          if ! command -v rclone >/dev/null 2>&1; then
+            curl -fsSL https://rclone.org/install.sh | sudo bash
+          fi
+          ffmpeg -version | head -n 1
+          rclone version | head -n 1
+
+      - name: Clone DouyinLiveRecorder and install dependencies
+        run: |
+          git clone --depth 1 https://github.com/ihmily/DouyinLiveRecorder.git recorder
+          pip install --no-cache-dir -r recorder/requirements.txt
+
+      - name: Configure rclone for Google Drive
+        env:
+          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+        run: |
+          if [ -z "$RCLONE_CONF" ]; then
+            echo "::error::Missing RCLONE_CONF secret. Please configure it in repository Secrets."
+            exit 1
+          fi
+          mkdir -p "$HOME/.config/rclone"
+          printf '%s\n' "$RCLONE_CONF" > "$HOME/.config/rclone/rclone.conf"
+          chmod 600 "$HOME/.config/rclone/rclone.conf"
+          # Validate remote connection without leaking tokens
+          rclone lsd "${GDRIVE_REMOTE_NAME}:" --max-depth 1 >/dev/null
+          echo "Google Drive connection verified."
+
+      - name: Prepare DouyinLiveRecorder config
+        env:
+          DOUYIN_URLS: ${{ secrets.DOUYIN_URLS }}
+          DOUYIN_COOKIE: ${{ secrets.DOUYIN_COOKIE }}
+          SEGMENT_SECONDS: ${{ github.event.inputs.segment_seconds || '1800' }}
+        run: |
+          python scripts/prepare_config.py
+
+      - name: Run recorder and sync to Google Drive
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DURATION_MINUTES: ${{ github.event.inputs.duration_minutes || '325' }}
+        run: |
+          sed -i 's/\r$//' scripts/run_recorder.sh
+          chmod +x scripts/run_recorder.sh
+          ./scripts/run_recorder.sh
+
+      - name: Final fallback upload to Google Drive
+        if: always()
+        run: |
+          if [ -d "recorder/downloads" ] && [ -f "$HOME/.config/rclone/rclone.conf" ]; then
+            echo "Running final fallback upload..."
+            rclone move recorder/downloads "${GDRIVE_REMOTE_NAME}:${GDRIVE_FOLDER}" \
+              --transfers 2 \
+              --retries 3 \
+              --delete-empty-src-dirs \
+              --stats 30s || true
+          fi
