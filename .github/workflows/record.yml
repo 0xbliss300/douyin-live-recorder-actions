@@ -2,8 +2,8 @@ name: Douyin Live Recorder (00:30-06:00 CST)
 
 on:
   schedule:
-    # UTC 16:30 = 北京时间 00:30（每天自动触发）
-    - cron: '30 16 * * *'
+    # UTC 16:25 = 北京时间 00:25（错开半点高峰，加上 1.5 分钟装环境约 00:27-00:30 准时进入监控）
+    - cron: '25 16 * * *'
   workflow_dispatch:
     inputs:
       duration_minutes:

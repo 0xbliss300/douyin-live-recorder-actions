@@ -50,12 +50,16 @@ remux_completed_ts() {
 ) &
 SYNC_PID=$!
 
+start_recorder() {
+  (
+    cd recorder
+    exec python -u main.py >/dev/null 2>&1
+  ) &
+  REC_PID=$!
+}
+
 # Start DouyinLiveRecorder silently to avoid exposing streamer names in public logs
-(
-  cd recorder
-  exec python -u main.py >/dev/null 2>&1
-) &
-REC_PID=$!
+start_recorder
 
 cleanup() {
   echo "[$(date '+%F %T %Z')] Stopping recorder gracefully..."
@@ -92,8 +96,9 @@ cleanup() {
 
 trap cleanup EXIT INT TERM
 
-# Monitor loop: stop when max duration reached, or at 05:55 CST on scheduled runs
-while kill -0 "$REC_PID" 2>/dev/null; do
+# Monitor loop with auto-restart watchdog:
+# stop when max duration reached, or at 05:55 CST on scheduled runs
+while true; do
   NOW_TS=$(date +%s)
   if [ "$NOW_TS" -ge "$END_TS" ]; then
     echo "[$(date '+%F %T %Z')] Reached configured duration (${DURATION_MINUTES}m)."
@@ -107,6 +112,13 @@ while kill -0 "$REC_PID" 2>/dev/null; do
       echo "[$(date '+%F %T %Z')] Reached 05:55 CST cutoff for scheduled run."
       break
     fi
+  fi
+
+  # Watchdog: if main.py crashed unexpectedly, restart after 10s
+  if ! kill -0 "$REC_PID" 2>/dev/null; then
+    echo "[$(date '+%F %T %Z')] Recorder process exited unexpectedly. Restarting in 10s..."
+    sleep 10
+    start_recorder
   fi
 
   sleep 20
